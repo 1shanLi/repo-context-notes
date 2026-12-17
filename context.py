@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -22,6 +23,21 @@ def read(repo, endpoint, raw=False):
     except HTTPError as exc:
         if exc.code == 404 and endpoint.startswith("contents/"):
             return None
+        if exc.code in (403, 429):
+            headers = exc.headers or {}
+            delay = headers.get("Retry-After", "")
+            reset = headers.get("X-RateLimit-Reset", "")
+            if exc.code == 429 or headers.get("X-RateLimit-Remaining") == "0" or delay:
+                hint = "Try again later."
+                if delay.isascii() and delay.isdigit():
+                    hint = f"Retry after {delay} seconds."
+                elif reset.isascii() and reset.isdigit():
+                    try:
+                        when = datetime.fromtimestamp(int(reset), timezone.utc)
+                        hint = f"Retry after {when:%Y-%m-%d %H:%M:%S} UTC."
+                    except (OverflowError, OSError, ValueError):
+                        pass
+                raise ValueError(f"GitHub API rate limit reached (HTTP {exc.code}). {hint}") from exc
         raise
     if len(data) > LIMIT:
         raise ValueError("Response exceeds 512 KiB")

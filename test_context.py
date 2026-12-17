@@ -43,3 +43,30 @@ class Checks(unittest.TestCase):
 
     def test_markdown(self):
         self.assertEqual(list(extract("README.md", "# Tools\nText\n## Usage")), [(1,"# Tools"), (3,"## Usage")])
+
+
+class RateLimitTests(unittest.TestCase):
+    def request(self, status, headers):
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        from context import read
+        error = HTTPError("https://api.github.com", status, "test", headers, None)
+        with patch("context.urlopen", side_effect=error):
+            return read("owner/repo", "commits/HEAD")
+
+    def test_quota_reset(self):
+        with self.assertRaisesRegex(ValueError, "2027-01-01 00:00:00 UTC"):
+            self.request(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1798761600"})
+
+    def test_retry_after_takes_priority(self):
+        with self.assertRaisesRegex(ValueError, "Retry after 60 seconds"):
+            self.request(429, {"Retry-After": "60", "X-RateLimit-Reset": "123"})
+
+    def test_bad_timestamp(self):
+        with self.assertRaisesRegex(ValueError, "Try again later"):
+            self.request(429, {"X-RateLimit-Reset": "9" * 40})
+
+    def test_unrelated_forbidden(self):
+        from urllib.error import HTTPError
+        with self.assertRaises(HTTPError):
+            self.request(403, {"X-RateLimit-Remaining": "10"})
